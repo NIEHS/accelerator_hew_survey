@@ -1,0 +1,53 @@
+{
+  "source": "hew_survey",
+  "source_resource_id": "5300",
+  "core": {
+    "title": "GuLF STUDY",
+    "subtitle": "Gulf Long-Term Follow-Up Study",
+    "description": "Health study for individuals involved in the Deepwater Horizon oil spill response.",
+    "url": "https://gulfstudy.nih.gov/en/index.html",
+    "date_resource_published": "2011-09-07T00:00:00",
+    "date_resource_updated": "2021-09-09T13:53:41",
+    "is_active": 1
+  },
+  "source_organization": {
+    "name": "National Institutes of Health (NIH)",
+    "url": "https://gulfstudy.nih.gov/en/index.html"
+  },
+  "contact": {
+    "name": "GuLF Study Research Team",
+    "email": "info@gulfstudy.nih.gov",
+    "url": "https://gulfstudy.nih.gov/en/contact.html"
+  },
+  "administration": {
+    "administered_by": "Researcher or Professional Interviewer",
+    "administration_mode": "In-Person Interview",
+    "language": "English",
+    "cde_integration": "Yes",
+    "cde_yes_names": "PhenX disaster research toolkit"
+  },
+  "funding_sources": [
+    {
+      "category": "nih",
+      "source_name": "National Institute of Environmental Health Sciences",
+      "grant_num": "Z01ES049033"
+    }
+  ],
+  "population_tags": {
+    "values": ["Cleanup or Remediation Worker"],
+    "write_in": []
+  },
+  "event_types": {
+    "values": ["Chemical, Contamination or Release Event"],
+    "write_in": []
+  },
+  "exposure_agents": {
+    "values": ["Polyaromatic Hydrocarbon"],
+    "write_in": []
+  },
+  "health_impacts": {
+    "values": ["Respiratory Disease"],
+    "write_in": []
+  },
+  "raw_values": {}
+}
