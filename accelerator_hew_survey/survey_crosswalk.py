@@ -7,9 +7,8 @@ import re
 from datetime import datetime
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable
 
-from accelerator_core.schema.models.base_model import create_timestamped_log
 from accelerator_core.schema.templates.template_processor import AccelTemplateProcessor
 from accelerator_core.utils.xcom_utils import XcomPropsResolver
 from accelerator_core.workflow.accel_source_ingest import IngestPayload
@@ -61,7 +60,7 @@ def _slug(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(value).lower()).strip("_")
 
 
-def _unique_strings(values: Iterable[Any]) -> list[str]:
+def _unique_strings(values: list[Any]) -> list[str]:
     result: list[str] = []
     for value in values:
         if value is None:
@@ -149,9 +148,7 @@ def _survey_validator():
 
     schema = json.loads(
         JsonSchemaGenerator(
-            str(_hew_schema_path()),
-            top_class="SurveyInstrument",
-            not_closed=False,
+            str(_hew_schema_path()), top_class="SurveyInstrument", not_closed=False
         ).serialize()
     )
     return Draft7Validator(schema, format_checker=FormatChecker())
@@ -191,6 +188,7 @@ class SurveyToHEWCrosswalk(Crosswalk):
 
     @staticmethod
     def _load_jsonld_serializer() -> JsonLdSerializer:
+        """Load the serializer from the reusable HEW model package."""
         schema_path = _hew_schema_path()
         from hew_model.jsonld import to_jsonld
 
@@ -198,6 +196,7 @@ class SurveyToHEWCrosswalk(Crosswalk):
 
     @staticmethod
     def _canonical_context() -> dict[str, Any]:
+        """Load the JSON-LD context generated for the installed HEW schema."""
         schema_path = _hew_schema_path()
         from hew_model.jsonld import generate_context
 
@@ -215,9 +214,9 @@ class SurveyToHEWCrosswalk(Crosswalk):
         for index in range(payload_length):
             input_record = self.payload_resolve(ingest_result, index)
             payload = input_record["data"]
-            technical_metadata = dict(input_record.get("technical_metadata") or {})
+            source_metadata = input_record["technical_metadata"]
 
-            linkml_record = self.translate_to_linkml(payload, technical_metadata)
+            linkml_record = self.translate_to_linkml(payload, source_metadata)
             jsonld_record = self.jsonld_serializer(
                 linkml_record,
                 class_name="SurveyInstrument",
@@ -230,15 +229,15 @@ class SurveyToHEWCrosswalk(Crosswalk):
             accelerator_record = self.template_processor.render_generic(
                 jsonld_record,
                 submission=source_submission,
-                technical_metadata=technical_metadata,
+                technical_metadata=source_metadata,
             )
             self.report_individual(
                 output_payload, linkml_record["id"], accelerator_record
             )
-            descriptor.ingest_item_id = technical_metadata.get(
+            descriptor.ingest_item_id = source_metadata.get(
                 "original_source_identifier"
             )
-            descriptor.ingest_link = technical_metadata.get("original_source_link")
+            descriptor.ingest_link = source_metadata.get("original_source_link")
 
         output_payload.ingest_successful = True
         return output_payload
@@ -290,15 +289,21 @@ class SurveyToHEWCrosswalk(Crosswalk):
         if adapted_from is not None:
             resource["adapted_from"] = [str(adapted_from)]
 
-        source_organization = self._source_organization(
+        source_org_curie, source_org_detail = self._source_organization(
             source_record.get("source_organization", {}), resource_key
         )
-        if source_organization:
-            resource["source_organization"] = source_organization
+        if source_org_curie:
+            resource["source_organization"] = source_org_curie
+        if source_org_detail:
+            resource["source_organization_details"] = source_org_detail
 
-        contacts = self._contacts(source_record.get("contact", {}), resource_key)
-        if contacts:
-            resource["contacts"] = contacts
+        contact_curies, contact_details = self._contacts(
+            source_record.get("contact", {}), resource_key
+        )
+        if contact_curies:
+            resource["contacts"] = contact_curies
+        if contact_details:
+            resource["contacts_details"] = contact_details
 
         funding_sources = self._funding_sources(
             source_record.get("funding_sources", []), resource_key
@@ -320,48 +325,43 @@ class SurveyToHEWCrosswalk(Crosswalk):
 
     def _source_organization(
         self, block: dict[str, Any], resource_key: str
-    ) -> dict[str, Any] | None:
+    ) -> tuple[str | None, dict[str, Any] | None]:
+        """Return (curie, EntityReference detail) for the source organization.
+
+        The curie goes into source_organization (reference slot).
+        The EntityReference dict goes into source_organization_details (inlined detail slot).
+        """
         name = block.get("name")
         if not name:
-            return None
-        organization: dict[str, Any] = {
-            "id": _organization_id(name, resource_key),
-            "agent_type": "Organization",
-            "name": name,
-        }
+            return None, None
+        org_id = _organization_id(name, resource_key)
+        detail: dict[str, Any] = {"reference_id": org_id, "name": name}
         if block.get("url"):
-            organization["url"] = block["url"]
-        return organization
+            detail["description"] = block["url"]
+        return org_id, detail
 
     def _contacts(
         self, block: dict[str, Any], resource_key: str
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[str], list[dict[str, Any]]]:
+        """Return (curie list, EntityReference detail list) for the contact.
+
+        The curie list goes into contacts (reference slot).
+        The EntityReference list goes into contacts_details (inlined detail slot).
+        """
         name = block.get("name")
         email = block.get("email")
         url = block.get("url")
         if not any((name, email, url)):
-            return []
-        is_person = bool(name) and not any(
-            token in str(name).lower()
-            for token in ("team", "group", "committee", "office", "institute")
-        )
-        agent: dict[str, Any] = {
-            "id": _person_id(name or resource_key, resource_key),
-            "agent_type": "Person" if is_person else "Organization",
-        }
+            return [], []
+        contact_id = _person_id(name or resource_key, resource_key)
+        detail: dict[str, Any] = {"reference_id": contact_id}
         if name:
-            agent["name"] = name
-            if is_person:
-                tokens = [part for part in str(name).split() if part]
-                if tokens:
-                    agent["family_name"] = tokens[-1]
-                    if len(tokens) > 1:
-                        agent["given_name"] = " ".join(tokens[:-1])
+            detail["name"] = name
         if email:
-            agent["email"] = email
+            detail["email"] = email
         if url:
-            agent["url"] = url
-        return [agent]
+            detail["description"] = url
+        return [contact_id], [detail]
 
     def _funding_sources(
         self, awards: list[dict[str, Any]], resource_key: str
@@ -456,8 +456,3 @@ class SurveyToHEWCrosswalk(Crosswalk):
             if unmatched and technical_metadata is not None:
                 additional = technical_metadata.setdefault("additional_data", [])
                 additional.append({f"unmapped_{slot}_labels": _unique_strings(unmatched)})
-
-    @staticmethod
-    def _append_history(technical_metadata: dict[str, Any], message: str) -> None:
-        history = technical_metadata.setdefault("history", [])
-        history.append(create_timestamped_log(message).to_dict())

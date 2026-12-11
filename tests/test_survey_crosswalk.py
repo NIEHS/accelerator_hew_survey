@@ -138,13 +138,17 @@ class TestSurveyCrosswalkTranslate(unittest.TestCase):
         self.assertEqual("2011-09-07", resource["publication_date"])
         self.assertEqual("active", resource["status"])
         self.assertEqual("https://gulfstudy.nih.gov/en/index.html", resource["url"])
-        self.assertEqual("Organization", resource["source_organization"]["agent_type"])
-        self.assertEqual(
-            "National Institutes of Health (NIH)",
-            resource["source_organization"]["name"],
-        )
+        # source_organization is a CURIE reference; detail is in source_organization_details
+        self.assertIsInstance(resource["source_organization"], str)
+        self.assertIn("ORG:dr2-", resource["source_organization"])
+        self.assertEqual(resource["source_organization"], resource["source_organization_details"]["reference_id"])
+        self.assertEqual("National Institutes of Health (NIH)", resource["source_organization_details"]["name"])
+        # contacts is a list of CURIE references; detail is in contacts_details
         self.assertEqual(1, len(resource["contacts"]))
-        self.assertEqual("Organization", resource["contacts"][0]["agent_type"])
+        self.assertIsInstance(resource["contacts"][0], str)
+        self.assertIn("PERSON:dr2-", resource["contacts"][0])
+        self.assertEqual(1, len(resource["contacts_details"]))
+        self.assertEqual(resource["contacts"][0], resource["contacts_details"][0]["reference_id"])
         self.assertEqual(["HEWFUND:dr2-5300-nih"], resource["funding_sources"])
 
     def test_admin_enum_fields_normalized_from_labels(self):

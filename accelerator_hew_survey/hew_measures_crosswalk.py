@@ -47,23 +47,37 @@ class HEWMeasuresTermMapper:
 
         self._terms: dict[str, HEWMeasuresTerm] = {}
         for raw_term in raw_terms:
+            if not isinstance(raw_term, dict):
+                raise ValueError("HEW_Measures vocabulary term must be an object")
             identifier = raw_term.get("id")
             title = raw_term.get("title")
             aliases = raw_term.get("aliases", [])
             exact_mappings = raw_term.get("exact_mappings", [])
             category = raw_term.get("category")
             if not isinstance(identifier, str) or not identifier.startswith("HEWM:"):
-                raise ValueError("HEW_Measures term must have a HEWM identifier")
+                raise ValueError("HEW_Measures vocabulary term must have a HEWM identifier")
             if not isinstance(title, str) or not title:
-                raise ValueError("HEW_Measures term must have a title")
+                raise ValueError("HEW_Measures vocabulary term must have a title")
+            if not isinstance(aliases, list) or not all(
+                isinstance(alias, str) for alias in aliases
+            ):
+                raise ValueError("HEW_Measures vocabulary term aliases must be strings")
+            if not isinstance(exact_mappings, list) or not all(
+                isinstance(mapping, str) for mapping in exact_mappings
+            ):
+                raise ValueError(
+                    "HEW_Measures vocabulary term exact mappings must be strings"
+                )
+            if not isinstance(category, str) or not category:
+                raise ValueError("HEW_Measures vocabulary term must have a category")
             if identifier in self._terms:
-                raise ValueError(f"Duplicate HEW_Measures identifier: {identifier}")
+                raise ValueError(f"Duplicate HEW_Measures term identifier: {identifier}")
             self._terms[identifier] = HEWMeasuresTerm(
                 identifier=identifier,
                 title=title,
                 aliases=tuple(aliases),
                 exact_mappings=tuple(exact_mappings),
-                category=str(category) if category else "",
+                category=category,
             )
 
         self._labels: dict[str, set[str]] = {}
@@ -75,8 +89,6 @@ class HEWMeasuresTermMapper:
 
     def match(self, category: str, value: str) -> HEWMeasuresTerm | None:
         """Return a unique category-compatible term, or None when uncertain."""
-        if value is None:
-            return None
         candidates = self._labels.get(_normalize(value), set())
         permitted = _CATEGORY_FILTERS.get(category)
         if permitted:
@@ -91,7 +103,7 @@ class HEWMeasuresTermMapper:
 
     def __call__(self, category: str, value: str) -> str:
         term = self.match(category, value)
-        return term.identifier if term else str(value)
+        return term.identifier if term else value
 
     def annotation_metadata(self, category: str, value: str) -> dict[str, Any]:
         """Return HEW model metadata for a matched vocabulary term."""

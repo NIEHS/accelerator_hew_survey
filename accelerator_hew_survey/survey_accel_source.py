@@ -322,5 +322,7 @@ class SurveyAccelSource(AccelIngestComponent):
                 record["source_resource_id"],
                 accelerator_record,
             )
+        self.ingest_source_descriptor.ingest_item_id = ingest_file_name
+        self.ingest_source_descriptor.ingest_link = ingest_file_name
         ingest_payload.ingest_successful = True
         return ingest_payload
