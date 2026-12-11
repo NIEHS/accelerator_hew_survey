@@ -216,3 +216,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+.DS_Store
+
+# test scratchpad
+tests/test_resources/temp_dirs/
+integration_tests/test_resources/temp_dirs/
+integration_tests/test_resources/V_DR2_SEARCH_202609211652.xlsx
