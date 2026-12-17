@@ -158,11 +158,23 @@ def _meaning_to_enum_key(enum_name: str) -> dict[str, str]:
 
     For ``EventTypeEnum`` the enum key *is* the DR2 code, so the dict maps
     e.g. ``"EV_CON"`` → ``"EV_CON"``.
+
+    Returns an empty dict when the enum is not present in the installed schema
+    (e.g. a new enum added to the local schema that has not yet been packaged),
+    so callers degrade gracefully rather than crashing.
     """
     from linkml_runtime.utils.schemaview import SchemaView
 
     view = SchemaView(str(_hew_schema_path()))
-    enum_def = view.get_enum(enum_name, strict=True)
+    enum_def = view.get_enum(enum_name, strict=False)
+    if enum_def is None:
+        import logging
+        logging.getLogger(__name__).warning(
+            "Enum %r not found in installed HEW schema — skipping mapping. "
+            "Re-install the hew-model package to pick up new enums.",
+            enum_name,
+        )
+        return {}
     result: dict[str, str] = {}
     for key, pv in enum_def.permissible_values.items():
         if pv.meaning:
