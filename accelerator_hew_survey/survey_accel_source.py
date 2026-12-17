@@ -62,35 +62,58 @@ FUNDING_CATEGORIES: dict[str, tuple[str, str]] = {
     "other": ("FS_OTH_SOURCE_NAME", "FS_OTH_GRANT_NUM"),
 }
 
-# Taxonomy: slot → (HEWMeasures category, value columns, write-in columns)
-TAXONOMY_COLUMNS: dict[str, tuple[str, list[str], list[str]]] = {
-    "population_tags": (
-        "population",
-        ["POP", "POP_AG", "POP_AG_AT", "POP_AG_CH", "POP_SP", "POP_SP_ER", "POP_SX_W", "POP_WK"],
-        ["POP_WI", "POP_SP_WI", "POP_SX_WI", "POP_WK_WI"],
+# Population top-level column — used to derive general_or_targeted boolean.
+# Values are comma-separated DR2 codes (e.g. "POP_GEN" or "POP_AG,POP_SX").
+POPULATION_COLUMN = "POP"
+POPULATION_WRITEIN_COLUMN = "POP_WI"
+
+# Taxonomy: slot → (value columns, write-in columns)
+# Each cell may contain a single DR2 code or a comma-separated list of codes.
+# Write-in columns contain free-text values entered by the submitter.
+TAXONOMY_COLUMNS: dict[str, tuple[list[str], list[str]]] = {
+    # Population targeting — split into 4 targeted slots in the crosswalk.
+    # Age sub-columns (POP_AG_AT and POP_AG_CH carry child-level codes).
+    "targeted_age": (
+        ["POP_AG", "POP_AG_AT", "POP_AG_CH"],
+        [],
     ),
+    # Sex/gender sub-columns.
+    "targeted_sex_or_gender": (
+        ["POP_SX_W"],
+        ["POP_SX_WI"],
+    ),
+    # Special population sub-columns.
+    "targeted_special_population": (
+        ["POP_SP", "POP_SP_ER"],
+        ["POP_SP_WI"],
+    ),
+    # Occupation sub-columns.
+    "targeted_occupation": (
+        ["POP_WK"],
+        ["POP_WK_WI"],
+    ),
+    # Event types — EV holds top-level codes; EV_EXW and EV_GEO hold sub-codes.
     "event_types": (
-        "event",
         ["EV", "EV_EXW", "EV_GEO"],
         ["EV_WI", "EV_EXW_WI", "EV_GEO_WI"],
     ),
+    # Exposure agents — multi-level columns each hold comma-separated sub-codes.
     "exposure_agents": (
-        "exposure",
         ["EXP", "EXP_BIO", "EXP_BIO_VI", "EXP_BIO_VI_COV", "EXP_CH", "EXP_CH_AP", "EXP_PH"],
         ["EXP_PH_WI"],
     ),
+    # Health impacts.
     "health_impacts": (
-        "health_impact",
         ["HI", "HI_DV"],
         ["HI_WI"],
     ),
+    # Special topics — ST_RR holds the vaccine sub-code.
     "special_topics": (
-        "special_topic",
         ["ST", "ST_RR"],
         [],
     ),
+    # Research program.
     "research_program": (
-        "research_program",
         ["RP"],
         ["RP_WI"],
     ),
@@ -116,12 +139,24 @@ def _unique(values: Iterable[Any]) -> list[Any]:
 
 
 def _column_values(row: Mapping[str, Any], *headers: str) -> list[Any]:
-    values = []
+    """Return all DR2 codes from one or more spreadsheet columns.
+
+    Each cell may hold a single code (e.g. ``"EV_CON"``) or a
+    comma-separated list (e.g. ``"EXP_CH_AP,EXP_CH_AS,EXP_CH_CD"``).
+    All individual codes are collected, deduplicated, and returned in
+    source order.
+    """
+    values: list[Any] = []
     for header in headers:
         value = row.get(header)
         cleaned = _clean(value)
-        if cleaned is not None:
-            values.append(cleaned)
+        if cleaned is None:
+            continue
+        # Split on comma to handle multi-value cells from the DR2 export.
+        for part in str(cleaned).split(","):
+            part = part.strip()
+            if part:
+                values.append(part)
     return _unique(values)
 
 
@@ -154,6 +189,11 @@ def _admin(row: Mapping[str, Any]) -> dict[str, Any]:
     cde_yes = _get(row, "CDE_YES")
     if cde_yes is not None:
         admin["cde_yes_names"] = cde_yes
+    # RT_WI holds a free-text resource type when RT = RT_WI (write-in).
+    # Captured separately so the crosswalk can store it in additional_data.
+    rt_wi = _get(row, "RT_WI")
+    if rt_wi is not None:
+        admin["resource_type_write_in"] = rt_wi
     return admin
 
 
@@ -200,7 +240,16 @@ def _record(resource_id: str, row: Mapping[str, Any]) -> dict[str, Any]:
         "funding_sources": _funding(row),
         "raw_values": _raw_values(row),
     }
-    for slot, (_, value_cols, write_in_cols) in TAXONOMY_COLUMNS.items():
+
+    # Emit the top-level POP column as a separate block so the crosswalk can
+    # derive general_or_targeted (POP_GEN → True) and skip targeted slots.
+    pop_values = _column_values(row, POPULATION_COLUMN)
+    pop_write_in = _column_values(row, POPULATION_WRITEIN_COLUMN)
+    if pop_values or pop_write_in:
+        record["population"] = {"values": pop_values, "write_in": pop_write_in}
+
+    # Emit each taxonomy slot using the new (value_cols, write_in_cols) signature.
+    for slot, (value_cols, write_in_cols) in TAXONOMY_COLUMNS.items():
         values = _column_values(row, *value_cols)
         write_in = _column_values(row, *write_in_cols)
         if values or write_in:

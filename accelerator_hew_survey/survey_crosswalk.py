@@ -14,10 +14,6 @@ from accelerator_core.utils.xcom_utils import XcomPropsResolver
 from accelerator_core.workflow.accel_source_ingest import IngestPayload
 from accelerator_core.workflow.crosswalk import Crosswalk
 
-from accelerator_hew_survey.hew_measures_crosswalk import HEWMeasuresTermMapper
-
-
-TermMapper = Callable[[str, str], str]
 JsonLdSerializer = Callable[..., dict[str, Any]]
 
 RESOURCE_PREFIX = "HEWRES:dr2-"
@@ -25,39 +21,43 @@ ORG_PREFIX = "ORG:dr2-"
 PERSON_PREFIX = "PERSON:dr2-"
 FUNDING_PREFIX = "HEWFUND:dr2-"
 
-# Taxonomy: intermediate record slot → HEWMeasures category
-TAXONOMY_SLOTS: dict[str, str] = {
-    "population_tags": "population",
-    "event_types": "event",
-    "exposure_agents": "exposure",
-    "health_impacts": "health_impact",
-    "special_topics": "special_topic",
-    "research_program": "research_program",
+# Taxonomy slots that map directly from DR2 code columns to a single enum.
+# Each entry: slot name → enum name in hew_survey.yaml.
+# The crosswalk resolves DR2 codes → enum keys via _meaning_to_enum_key().
+TAXONOMY_ENUM_SLOTS: dict[str, str] = {
+    "event_types": "EventTypeEnum",
+    "exposure_agents": "ExposureAgentEnum",
+    "health_impacts": "HealthImpactEnum",
+    "special_topics": "SpecialTopicEnum",
+    "research_program": "ResearchProgramEnum",
 }
 
-_LANGUAGE_BCP47: dict[str, str] = {
-    "english": "en",
-    "spanish": "es",
-    "french": "fr",
-    "german": "de",
-    "portuguese": "pt",
-    "chinese": "zh",
-    "japanese": "ja",
-    "arabic": "ar",
-    "haitian_creole": "ht",
-    "haitian": "ht",
-    "creole": "ht",
-    "vietnamese": "vi",
-    "korean": "ko",
-    "tagalog": "tl",
-    "russian": "ru",
-    "italian": "it",
-    "polish": "pl",
+# Population targeting slots — each maps DR2 POP_* sub-codes to a typed enum.
+TARGETED_POP_SLOTS: dict[str, str] = {
+    "targeted_age": "TargetedAgeEnum",
+    "targeted_sex_or_gender": "TargetedSexOrGenderEnum",
+    "targeted_special_population": "TargetedSpecialPopulationEnum",
+    "targeted_occupation": "TargetedOccupationEnum",
+}
+
+# DR2 code that signals a general (non-targeted) population.
+POP_GENERAL_CODE = "POP_GEN"
+
+# LAN DR2 code → BCP 47 tag for the language slot (still range: string in schema).
+_LAN_TO_BCP47: dict[str, str] = {
+    "LAN_AR": "ar",
+    "LAN_CH": "zh",
+    "LAN_EN": "en",
+    "LAN_FR": "fr",
+    "LAN_RU": "ru",
+    "LAN_SP": "es",
 }
 
 
 def _slug(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(value).lower()).strip("_")
+
+
 
 
 def _unique_strings(values: list[Any]) -> list[str]:
@@ -98,25 +98,30 @@ def _parse_publication_date(raw: Any) -> str | None:
         return None
 
 
-def _enum_value(
-    value: Any,
-    allowed: frozenset[str],
-    aliases: dict[str, str] | None = None,
-) -> str | None:
-    """Normalize a display label to an enum member without inventing new values."""
-    if not value:
-        return None
-    normalized = re.sub(r"[^a-z0-9]+", "_", str(value).lower()).strip("_")
-    aliases = aliases or {}
-    candidate = aliases.get(normalized, normalized)
-    return candidate if candidate in allowed else None
+def _dr2_code_to_enum_key(code: str, meaning_map: dict[str, str]) -> str | None:
+    """Resolve a raw DR2 code string to its enum permissible-value key.
+
+    ``meaning_map`` is a ``{dr2_code: enum_key}`` dict built by
+    :func:`_meaning_to_enum_key`.  Returns ``None`` when the code is not
+    present in the enum (e.g. write-in sentinel codes like ``POP_WI``).
+    """
+    return meaning_map.get(code.strip()) if code else None
 
 
 def _language_bcp47(value: Any) -> str | None:
+    """Map a DR2 LAN_* code (or comma-separated list) to a BCP 47 tag.
+
+    Returns the BCP 47 tag for the first recognised language code found.
+    Multi-language resources store comma-separated codes (e.g. ``"LAN_EN,LAN_FR"``);
+    we return only the first match since the schema slot is single-valued.
+    """
     if not value:
         return None
-    normalized = re.sub(r"[^a-z0-9]+", "_", str(value).lower()).strip("_")
-    return _LANGUAGE_BCP47.get(normalized)
+    for part in str(value).split(","):
+        tag = _LAN_TO_BCP47.get(part.strip())
+        if tag:
+            return tag
+    return None
 
 
 def _hew_schema_path() -> Path:
@@ -138,6 +143,33 @@ def _enum_values(enum_name: str) -> frozenset[str]:
 
     definition = SchemaView(str(_hew_schema_path())).get_enum(enum_name, strict=True)
     return frozenset(definition.permissible_values)
+
+
+@lru_cache(maxsize=None)
+def _meaning_to_enum_key(enum_name: str) -> dict[str, str]:
+    """Build a ``{dr2_code: enum_key}`` reverse-lookup from an enum's ``meaning`` fields.
+
+    Every permissible value in the HEW survey enums carries a ``meaning``
+    of the form ``DR2:<CODE>`` (e.g. ``DR2:EXP_BIO``).  This function strips
+    the ``DR2:`` prefix and returns the mapping so the crosswalk can resolve
+    raw spreadsheet codes (``"EXP_BIO"``) to their human-readable enum keys
+    (``"biological_or_infectious_agent"``) without hard-coding any translation
+    table.
+
+    For ``EventTypeEnum`` the enum key *is* the DR2 code, so the dict maps
+    e.g. ``"EV_CON"`` → ``"EV_CON"``.
+    """
+    from linkml_runtime.utils.schemaview import SchemaView
+
+    view = SchemaView(str(_hew_schema_path()))
+    enum_def = view.get_enum(enum_name, strict=True)
+    result: dict[str, str] = {}
+    for key, pv in enum_def.permissible_values.items():
+        if pv.meaning:
+            # meaning stored as "DR2:POP_AG_ANY" — extract the code after ":"
+            dr2_code = str(pv.meaning).split(":")[-1]
+            result[dr2_code] = key
+    return result
 
 
 @lru_cache(maxsize=1)
@@ -178,11 +210,9 @@ class SurveyToHEWCrosswalk(Crosswalk):
     def __init__(
         self,
         xcom_props_resolver: XcomPropsResolver,
-        term_mapper: TermMapper | None = None,
         jsonld_serializer: JsonLdSerializer | None = None,
     ):
         super().__init__(xcom_props_resolver)
-        self.term_mapper = term_mapper or HEWMeasuresTermMapper()
         self.jsonld_serializer = jsonld_serializer or self._load_jsonld_serializer()
         self.template_processor = AccelTemplateProcessor()
 
@@ -377,52 +407,136 @@ class SurveyToHEWCrosswalk(Crosswalk):
     ) -> None:
         admin = source_record.get("administration", {}) or {}
 
+        # --- Slots whose enums use descriptive snake_case keys (not DR2 codes). ---
+        # These enums do NOT yet have meaning: fields, so we keep the existing
+        # label-normalisation path until AdministeredByEnum / AdministrationModeEnum
+        # / EaseOfUseEnum / ElectronicDataCaptureEnum are updated with DR2 codes.
         for slot, enum_name in [
             ("administered_by", "AdministeredByEnum"),
             ("administration_mode", "AdministrationModeEnum"),
             ("ease_of_use", "EaseOfUseEnum"),
             ("electronic_data_capture", "ElectronicDataCaptureEnum"),
         ]:
-            value = admin.get(slot)
-            if value:
-                mapped = _enum_value(value, _enum_values(enum_name))
-                if mapped:
-                    resource[slot] = mapped
+            raw = admin.get(slot)
+            if not raw:
+                continue
+            # Spreadsheet stores DR2 code (e.g. "ADM_RP"). Try meaning lookup first;
+            # fall back to slug-normalisation for enums without meaning: fields.
+            meaning_map = _meaning_to_enum_key(enum_name)
+            if meaning_map:
+                # Split on comma in case the cell has multiple codes.
+                for code in str(raw).split(","):
+                    key = _dr2_code_to_enum_key(code, meaning_map)
+                    if key:
+                        resource[slot] = key
+                        break  # single-valued slot — take first valid match
+            else:
+                normalized = re.sub(r"[^a-z0-9]+", "_", str(raw).lower()).strip("_")
+                if normalized in _enum_values(enum_name):
+                    resource[slot] = normalized
 
-        av_value = admin.get("access_rights")
-        if av_value:
-            mapped = _enum_value(av_value, _enum_values("AccessRightsEnum"))
-            if mapped:
-                resource["access_rights"] = mapped
+        # --- Access rights (AV_* codes → AccessRightsEnum via meaning lookup). ---
+        av_raw = admin.get("access_rights")
+        if av_raw:
+            meaning_map = _meaning_to_enum_key("AccessRightsEnum")
+            if meaning_map:
+                for code in str(av_raw).split(","):
+                    key = _dr2_code_to_enum_key(code, meaning_map)
+                    if key:
+                        resource["access_rights"] = key
+                        break
+            else:
+                normalized = re.sub(r"[^a-z0-9]+", "_", str(av_raw).lower()).strip("_")
+                if normalized in _enum_values("AccessRightsEnum"):
+                    resource["access_rights"] = normalized
 
-        lang_value = admin.get("language")
-        if lang_value:
-            bcp47 = _language_bcp47(lang_value)
+        # --- Language (LAN_* codes → BCP 47 string; schema slot still range:string). ---
+        lang_raw = admin.get("language")
+        if lang_raw:
+            bcp47 = _language_bcp47(lang_raw)
             if bcp47:
                 resource["language"] = bcp47
 
+        # --- CDE integration (Yes / No radio → boolean). ---
         cde_value = admin.get("cde_integration")
         if cde_value is not None:
+            # Spreadsheet stores DR2 codes "CDE_YES" / "CDE_NO" as well as
+            # plain boolean strings.  Normalise both forms.
             normalized = re.sub(r"[^a-z0-9]+", "_", str(cde_value).lower()).strip("_")
-            if normalized in ("yes", "true", "1"):
+            if normalized in ("yes", "true", "1", "cde_yes"):
                 resource["cde_integration"] = True
-            elif normalized in ("no", "false", "0"):
+            elif normalized in ("no", "false", "0", "cde_no"):
                 resource["cde_integration"] = False
 
-        time_val = admin.get("administration_time")
-        if time_val:
-            resource["administration_time"] = str(time_val)
+        # --- Administration time (LEN_* code → AdministrationTimeEnum key). ---
+        time_raw = admin.get("administration_time")
+        if time_raw:
+            meaning_map = _meaning_to_enum_key("AdministrationTimeEnum")
+            key = _dr2_code_to_enum_key(str(time_raw), meaning_map)
+            if key:
+                resource["administration_time"] = key
 
-        num_val = admin.get("question_count")
-        if num_val:
-            resource["question_count"] = str(num_val)
+        # --- Question count (NUM_* code → QuestionCountEnum key). ---
+        num_raw = admin.get("question_count")
+        if num_raw:
+            meaning_map = _meaning_to_enum_key("QuestionCountEnum")
+            key = _dr2_code_to_enum_key(str(num_raw), meaning_map)
+            if key:
+                resource["question_count"] = key
 
-        fk_val = admin.get("readability_level")
-        if fk_val is not None:
-            try:
-                resource["readability_level"] = float(fk_val)
-            except (TypeError, ValueError):
-                pass
+        # --- Readability level (FK_* code → ReadabilityLevelEnum key). ---
+        fk_raw = admin.get("readability_level")
+        if fk_raw:
+            meaning_map = _meaning_to_enum_key("ReadabilityLevelEnum")
+            key = _dr2_code_to_enum_key(str(fk_raw), meaning_map)
+            if key:
+                resource["readability_level"] = key
+
+        # --- DR2 resource type (RT_* codes → DR2ResourceTypeEnum keys). ---
+        # resource_type is hardcoded "survey_instrument" for schema compliance;
+        # the original DR2 RT_* classification(s) are preserved here instead.
+        rt_raw = admin.get("resource_type")
+        if rt_raw:
+            meaning_map = _meaning_to_enum_key("DR2ResourceTypeEnum")
+            matched: list[str] = []
+            for code in str(rt_raw).split(","):
+                key = _dr2_code_to_enum_key(code.strip(), meaning_map)
+                if key and key not in matched:
+                    matched.append(key)
+            if matched:
+                resource["dr2_resource_type"] = matched
+
+        # --- Resource type write-in (RT_WI free text → additional_data). ---
+        rt_wi_val = admin.get("resource_type_write_in")
+        if rt_wi_val and technical_metadata is not None:
+            additional = technical_metadata.setdefault("additional_data", [])
+            additional.append({"resource_type_write_in": str(rt_wi_val)})
+
+    @staticmethod
+    def _resolve_codes(
+        codes: list[str],
+        meaning_map: dict[str, str],
+    ) -> tuple[list[str], list[str]]:
+        """Resolve a list of raw DR2 codes to enum keys.
+
+        Returns ``(matched, unmatched)`` where *matched* contains the
+        human-readable enum keys and *unmatched* contains any codes that had
+        no entry in *meaning_map* (e.g. write-in sentinel codes).
+        """
+        matched: list[str] = []
+        unmatched: list[str] = []
+        seen: set[str] = set()
+        for code in codes:
+            # Normalise to uppercase — the spreadsheet occasionally stores codes
+            # in mixed case (e.g. "RP_na" instead of "RP_NA").  All DR2 codes in
+            # the schema meaning: fields are uppercase, so this is always safe.
+            key = meaning_map.get(code.upper())
+            if key is None:
+                unmatched.append(code)
+            elif key not in seen:
+                matched.append(key)
+                seen.add(key)
+        return matched, unmatched
 
     def _apply_taxonomy(
         self,
@@ -430,29 +544,51 @@ class SurveyToHEWCrosswalk(Crosswalk):
         resource: dict[str, Any],
         technical_metadata: dict[str, Any] | None,
     ) -> None:
-        for slot, mapper_category in TAXONOMY_SLOTS.items():
+        # --- general_or_targeted + targeted_* population slots ---
+        pop_data = source_record.get("population", {})
+        pop_codes = pop_data.get("values", []) if pop_data else []
+
+        if pop_codes:
+            if POP_GENERAL_CODE in pop_codes:
+                # POP_GEN present → general population; targeted slots must be empty.
+                resource["general_or_targeted"] = True
+            else:
+                # Any non-general POP code → targeted survey.
+                resource["general_or_targeted"] = False
+
+                for slot, enum_name in TARGETED_POP_SLOTS.items():
+                    taxonomy_data = source_record.get(slot, {})
+                    if not taxonomy_data:
+                        continue
+                    codes = taxonomy_data.get("values", [])
+                    write_ins = taxonomy_data.get("write_in", [])
+                    meaning_map = _meaning_to_enum_key(enum_name)
+                    matched, unmatched = self._resolve_codes(codes, meaning_map)
+                    # Write-ins are free text — record them as additional_data only.
+                    unmatched.extend(write_ins)
+                    if matched:
+                        resource[slot] = matched
+                    if unmatched and technical_metadata is not None:
+                        additional = technical_metadata.setdefault("additional_data", [])
+                        additional.append(
+                            {f"unmapped_{slot}_labels": _unique_strings(unmatched)}
+                        )
+
+        # --- Standard taxonomy slots (event_types, exposure_agents, etc.) ---
+        for slot, enum_name in TAXONOMY_ENUM_SLOTS.items():
             taxonomy_data = source_record.get(slot)
             if not taxonomy_data:
                 continue
-            matched: list[str] = []
-            unmatched: list[str] = []
-            seen: set[str] = set()
-            for label in taxonomy_data.get("values", []):
-                term = self.term_mapper.match(mapper_category, str(label))
-                if term is None:
-                    unmatched.append(str(label))
-                elif term.identifier not in seen:
-                    matched.append(term.identifier)
-                    seen.add(term.identifier)
-            for label in taxonomy_data.get("write_in", []):
-                term = self.term_mapper.match(mapper_category, str(label))
-                if term is None:
-                    unmatched.append(str(label))
-                elif term.identifier not in seen:
-                    matched.append(term.identifier)
-                    seen.add(term.identifier)
+            codes = taxonomy_data.get("values", [])
+            write_ins = taxonomy_data.get("write_in", [])
+            meaning_map = _meaning_to_enum_key(enum_name)
+            matched, unmatched = self._resolve_codes(codes, meaning_map)
+            # Write-ins are free text — cannot map to a controlled enum key.
+            unmatched.extend(write_ins)
             if matched:
                 resource[slot] = matched
             if unmatched and technical_metadata is not None:
                 additional = technical_metadata.setdefault("additional_data", [])
-                additional.append({f"unmapped_{slot}_labels": _unique_strings(unmatched)})
+                additional.append(
+                    {f"unmapped_{slot}_labels": _unique_strings(unmatched)}
+                )
