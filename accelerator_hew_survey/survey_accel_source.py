@@ -202,10 +202,14 @@ def _funding(row: Mapping[str, Any]) -> list[dict[str, Any]]:
     for category, (name_col, grant_col) in FUNDING_CATEGORIES.items():
         source_name = _get(row, name_col)
         grant_num = _get(row, grant_col)
+        # Skip entirely if neither field has a value.
         if source_name is None and grant_num is None:
             continue
-        if grant_num in (None, "N/A", "n/a"):
-            continue
+        # Emit if at least source_name is present, even without a grant number.
+        # Normalise placeholder "N/A" strings to None so the crosswalk receives
+        # a clean None rather than a literal string.
+        if grant_num in ("N/A", "n/a"):
+            grant_num = None
         awards.append(
             {
                 "category": category,

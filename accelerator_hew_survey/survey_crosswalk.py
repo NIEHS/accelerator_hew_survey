@@ -475,12 +475,22 @@ class SurveyToHEWCrosswalk(Crosswalk):
                     resource["access_rights"] = key
                     break
 
-        # --- Language (LAN_* codes → BCP 47 string; schema slot still range:string). ---
+        # --- Language (LAN_* codes → BCP 47 strings). ---
+        # The schema language slot is single-valued so only the first recognised
+        # code is stored there.  Any additional languages are saved as human-readable
+        # BCP 47 tags in additional_data so no data is silently dropped.
         lang_raw = admin.get("language")
         if lang_raw:
-            bcp47 = _language_bcp47(lang_raw)
-            if bcp47:
-                resource["language"] = bcp47
+            all_tags: list[str] = []
+            for part in str(lang_raw).split(","):
+                tag = _LAN_TO_BCP47.get(part.strip())
+                if tag and tag not in all_tags:
+                    all_tags.append(tag)
+            if all_tags:
+                resource["language"] = all_tags[0]          # first → slot
+                if len(all_tags) > 1 and technical_metadata is not None:
+                    additional = technical_metadata.setdefault("additional_data", [])
+                    additional.append({"additional_languages": all_tags[1:]})
 
         # --- CDE integration (Yes / No radio → boolean). ---
         cde_value = admin.get("cde_integration")
