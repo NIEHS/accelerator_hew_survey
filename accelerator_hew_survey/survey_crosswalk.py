@@ -53,6 +53,16 @@ _LAN_TO_BCP47: dict[str, str] = {
     "LAN_SP": "es",
 }
 
+# DR2 AV_* code → HEW AccessRightsEnum key.
+# AccessRightsEnum in hew_core.yaml has no meaning: fields so a static
+# map is used instead of _meaning_to_enum_key().
+_AV_TO_ACCESS_RIGHTS: dict[str, str] = {
+    "AV_PUB": "public",             # Publicly Available, No Cost
+    "AV_UP":  "registered_access",  # Use with Permission, No Cost but Request Required
+    "AV_FEE": "restricted",         # Proprietary, Fee or Purchase Required
+    "AV_PNC": "registered_access",  # Proprietary, No Cost but Training Required
+}
+
 
 def _slug(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(value).lower()).strip("_")
@@ -419,12 +429,22 @@ class SurveyToHEWCrosswalk(Crosswalk):
     ) -> None:
         admin = source_record.get("administration", {}) or {}
 
-        # --- Slots whose enums use descriptive snake_case keys (not DR2 codes). ---
-        # These enums do NOT yet have meaning: fields, so we keep the existing
-        # label-normalisation path until AdministeredByEnum / AdministrationModeEnum
-        # / EaseOfUseEnum / ElectronicDataCaptureEnum are updated with DR2 codes.
+        # --- administered_by: multivalued — collect ALL valid ADM_* codes. ---
+        # The spreadsheet stores comma-separated codes e.g. "ADM_MED,ADM_RP,ADM_SL".
+        # The slot is now multivalued so all valid matches are stored as a list.
+        raw_adm = admin.get("administered_by")
+        if raw_adm:
+            mm_adm = _meaning_to_enum_key("AdministeredByEnum")
+            adm_matched: list[str] = []
+            for code in str(raw_adm).split(","):
+                key = _dr2_code_to_enum_key(code.strip(), mm_adm)
+                if key and key not in adm_matched:
+                    adm_matched.append(key)
+            if adm_matched:
+                resource["administered_by"] = adm_matched
+
+        # --- Single-valued admin enum slots. ---
         for slot, enum_name in [
-            ("administered_by", "AdministeredByEnum"),
             ("administration_mode", "AdministrationModeEnum"),
             ("ease_of_use", "EaseOfUseEnum"),
             ("electronic_data_capture", "ElectronicDataCaptureEnum"),
@@ -432,35 +452,28 @@ class SurveyToHEWCrosswalk(Crosswalk):
             raw = admin.get(slot)
             if not raw:
                 continue
-            # Spreadsheet stores DR2 code (e.g. "ADM_RP"). Try meaning lookup first;
-            # fall back to slug-normalisation for enums without meaning: fields.
             meaning_map = _meaning_to_enum_key(enum_name)
             if meaning_map:
-                # Split on comma in case the cell has multiple codes.
                 for code in str(raw).split(","):
-                    key = _dr2_code_to_enum_key(code, meaning_map)
+                    key = _dr2_code_to_enum_key(code.strip(), meaning_map)
                     if key:
                         resource[slot] = key
-                        break  # single-valued slot — take first valid match
+                        break
             else:
                 normalized = re.sub(r"[^a-z0-9]+", "_", str(raw).lower()).strip("_")
                 if normalized in _enum_values(enum_name):
                     resource[slot] = normalized
 
-        # --- Access rights (AV_* codes → AccessRightsEnum via meaning lookup). ---
+        # --- Access rights: static AV_* → AccessRightsEnum map. ---
+        # hew_core.yaml AccessRightsEnum has no meaning: fields so _meaning_to_enum_key
+        # returns nothing. Use the hardcoded _AV_TO_ACCESS_RIGHTS map instead.
         av_raw = admin.get("access_rights")
         if av_raw:
-            meaning_map = _meaning_to_enum_key("AccessRightsEnum")
-            if meaning_map:
-                for code in str(av_raw).split(","):
-                    key = _dr2_code_to_enum_key(code, meaning_map)
-                    if key:
-                        resource["access_rights"] = key
-                        break
-            else:
-                normalized = re.sub(r"[^a-z0-9]+", "_", str(av_raw).lower()).strip("_")
-                if normalized in _enum_values("AccessRightsEnum"):
-                    resource["access_rights"] = normalized
+            for code in str(av_raw).split(","):
+                key = _AV_TO_ACCESS_RIGHTS.get(code.strip().upper())
+                if key:
+                    resource["access_rights"] = key
+                    break
 
         # --- Language (LAN_* codes → BCP 47 string; schema slot still range:string). ---
         lang_raw = admin.get("language")
